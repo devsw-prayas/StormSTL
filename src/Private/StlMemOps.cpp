@@ -311,7 +311,7 @@ namespace Stl::Memory {
 		}
 	}
 
-	// Tiers, all measured against the MSVC CRT on 2026-11-29 (see the memops benchmark notes):
+	// Tiers:
 	//   disjoint                          -> memCopy (its restrict contract holds)
 	//   <= 2 vectors / <= U vectors       -> windows from both ends, all loads first
 	//   dst < src, distance >= 256, >= 2 KiB, in cache -> rep movsb. At distance 8 fast strings switch off
