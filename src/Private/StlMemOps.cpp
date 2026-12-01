@@ -9,6 +9,7 @@
 namespace Stl::Memory {
 	using Stl::Internal::nonTemporalThreshold;
 	using Stl::Internal::stosThreshold;
+	using Stl::Internal::streamMinDistance;
 
 	void memSet(void* STL_RESTRICT p_Dst, uint8_t v_Val, size_t v_Size) {
 		using introspect = V::VIntrospect<V::preferredBackend()>;
@@ -275,9 +276,10 @@ namespace Stl::Memory {
 #endif
 		}
 
-		// Body for v_Size > U vectors, walking away from the overlap: forward when dst < src, backward otherwise. Each
-		// U-vector block loads before it stores, and no later load touches an address an earlier store wrote, so
-		// non-temporal Out stores are safe too. The caller covers the unaligned head and tail.
+		// Body for v_Size > U vectors, walking away from the overlap: forward when dst < src, backward otherwise. In
+		// that direction no load ever reads an address an earlier store wrote, down to single vectors, so loads and
+		// stores can interleave freely and non-temporal Out stores are safe too. The caller covers the unaligned head
+		// and tail.
 		template<V::VType Type, typename Out>
 		STL_FORCEINLINE void moveBody(uint8_t* p_Dst, const uint8_t* p_Src, size_t v_Size) {
 			using introspect = V::VIntrospect<Type>;
@@ -288,12 +290,17 @@ namespace Stl::Memory {
 			static_assert(introspect::kAlign == w, "the aligned body assumes one vector per alignment unit");
 			const uintptr_t d = reinterpret_cast<uintptr_t>(p_Dst);
 
+			// Each U-vector block runs as groups of h vectors (load h, store h), so only h registers stay live.
+			constexpr size_t h = u % 2 == 0 ? u / 2 : u;
+
 			if (d < reinterpret_cast<uintptr_t>(p_Src)) {
 				size_t i = ((d + w) & ~mask) - d;
 				for (; i + u * w <= v_Size; i += u * w) {
-					typename introspect::template RType<uint8_t> lanes[u];
-					Unrolled::staticFor<0, u>([&](auto k) { lanes[k] = Ld::invoke(p_Src + i + k * w); });
-					Unrolled::staticFor<0, u>([&](auto k) { Out::invoke(p_Dst + i + k * w, lanes[k]); });
+					Unrolled::staticFor<0, u / h>([&](auto g) {
+						typename introspect::template RType<uint8_t> lanes[h];
+						Unrolled::staticFor<0, h>([&](auto k) { lanes[k] = Ld::invoke(p_Src + i + (g * h + k) * w); });
+						Unrolled::staticFor<0, h>([&](auto k) { Out::invoke(p_Dst + i + (g * h + k) * w, lanes[k]); });
+					});
 				}
 				for (; i + w <= v_Size; i += w)
 					Out::invoke(p_Dst + i, Ld::invoke(p_Src + i));
@@ -301,30 +308,78 @@ namespace Stl::Memory {
 			else {
 				size_t j = ((d + v_Size) & ~mask) - d;
 				for (; j >= u * w + w; j -= u * w) {
-					typename introspect::template RType<uint8_t> lanes[u];
-					Unrolled::staticFor<0, u>([&](auto k) { lanes[k] = Ld::invoke(p_Src + j - (k + 1) * w); });
-					Unrolled::staticFor<0, u>([&](auto k) { Out::invoke(p_Dst + j - (k + 1) * w, lanes[k]); });
+					Unrolled::staticFor<0, u / h>([&](auto g) {
+						typename introspect::template RType<uint8_t> lanes[h];
+						Unrolled::staticFor<0, h>([&](auto k) { lanes[k] = Ld::invoke(p_Src + j - (g * h + k + 1) * w); });
+						Unrolled::staticFor<0, h>([&](auto k) { Out::invoke(p_Dst + j - (g * h + k + 1) * w, lanes[k]); });
+					});
 				}
 				for (; j > w; j -= w)
 					Out::invoke(p_Dst + j - w, Ld::invoke(p_Src + j - w));
 			}
+		}
+
+		// The medium and large tiers live out of line: their extra vector registers are callee-saved on Win64, and
+		// an inlined copy would make every memMove call, small ones included, pay for saving them.
+
+		// v_Size in (2W, U*W]: windows from both ends, all loads first.
+		template<V::VType Type>
+		STL_NOINLINE void moveMedium(uint8_t* p_Dst, const uint8_t* p_Src, size_t v_Size) {
+			constexpr size_t W = V::VIntrospect<Type>::kWidth;
+			constexpr size_t U = V::VIntrospect<Type>::UType::value;
+			if (v_Size <= U / 2 * W) moveWindows<Type, U / 4>(p_Dst, p_Src, v_Size);
+			else moveWindows<Type, U / 2>(p_Dst, p_Src, v_Size);
+		}
+
+		// v_Size > U*W (or > 2W when U doesn't split into quarters), ranges overlapping.
+		template<V::VType Type>
+		STL_NOINLINE void moveLarge(uint8_t* p_Dst, const uint8_t* p_Src, size_t v_Size) {
+			using Ld = Internal::Loadu<Type, uint8_t>;
+			using Stu = Internal::Storeu<Type, uint8_t>;
+			constexpr size_t W = V::VIntrospect<Type>::kWidth;
+
+			const uintptr_t d = reinterpret_cast<uintptr_t>(p_Dst);
+			const uintptr_t s = reinterpret_cast<uintptr_t>(p_Src);
+			const size_t dist = d < s ? s - d : d - s;
+
+			// Overlapping ranges share most of their lines, so the cache footprint is size + distance, not 2 * size.
+			// Streaming also needs the distance to exceed L2: closer than that, each destination line was read as
+			// source a moment ago and is still cached, so a temporal store hits it and a non-temporal one evicts it.
+			const bool stream = v_Size + dist > nonTemporalThreshold() && dist >= streamMinDistance();
+
+			if (d < s && dist >= 256 && v_Size > 8192 && !stream) {
+				repMovsb(p_Dst, p_Src, v_Size);
+				return;
+			}
+
+			const auto head = Ld::invoke(p_Src);
+			const auto tail = Ld::invoke(p_Src + v_Size - W);
+
+			if (stream) {
+				moveBody<Type, Internal::Stream<Type, uint8_t>>(p_Dst, p_Src, v_Size);
+				Internal::Fence<Type>::invoke();
+			}
+			else {
+				moveBody<Type, Internal::Store<Type, uint8_t>>(p_Dst, p_Src, v_Size);
+			}
+
+			Stu::invoke(p_Dst, head);
+			Stu::invoke(p_Dst + v_Size - W, tail);
 		}
 	}
 
 	// Tiers:
 	//   disjoint                          -> memCopy (its restrict contract holds)
 	//   <= 2 vectors / <= U vectors       -> windows from both ends, all loads first
-	//   dst < src, distance >= 256, >= 2 KiB, in cache -> rep movsb. At distance 8 fast strings switch off
-	//                                        (~4 GiB/s), and below ~2 KiB its startup loses to vectors.
-	//   otherwise                         -> moveBody, non-temporal once size + distance leaves the cache
+	//   dst < src, distance >= 256, > 8 KiB, in cache -> rep movsb. At distance 8 fast strings switch off
+	//                                        (~4 GiB/s), and up to 8 KiB its startup loses to vectors.
+	//   otherwise                         -> moveBody, non-temporal once size + distance leaves the cache and the
+	//                                        distance leaves L2
 	// The body's first and last windows are loaded before it runs and stored after it, with their original bytes.
 	void memMove(void* p_Dst, const void* p_Src, size_t v_Size) {
 		constexpr auto backend = V::preferredBackend();
-		using introspect = V::VIntrospect<backend>;
-		using Ld = Internal::Loadu<backend, uint8_t>;
-		using Stu = Internal::Storeu<backend, uint8_t>;
-		constexpr size_t W = introspect::kWidth;
-		constexpr size_t U = introspect::UType::value;
+		constexpr size_t W = V::VIntrospect<backend>::kWidth;
+		constexpr size_t U = V::VIntrospect<backend>::UType::value;
 
 		auto* const dst = static_cast<uint8_t*>(p_Dst);
 		const auto* const src = static_cast<const uint8_t*>(p_Src);
@@ -347,34 +402,12 @@ namespace Stl::Memory {
 		// STL_UNROLL_WINDOW is user-configurable; window sizes that don't split into quarters just take the body.
 		if constexpr (U >= 4 && U % 4 == 0) {
 			if (v_Size <= U * W) {
-				if (v_Size <= U / 2 * W) moveWindows<backend, U / 4>(dst, src, v_Size);
-				else moveWindows<backend, U / 2>(dst, src, v_Size);
+				moveMedium<backend>(dst, src, v_Size);
 				return;
 			}
 		}
 
-		// Overlapping ranges share most of their lines, so the cache footprint is size + distance, not 2 * size.
-		const size_t dist = d < s ? s - d : d - s;
-		const bool stream = v_Size + dist > nonTemporalThreshold();
-
-		if (d < s && dist >= 256 && v_Size >= 2048 && !stream) {
-			repMovsb(dst, src, v_Size);
-			return;
-		}
-
-		const auto head = Ld::invoke(src);
-		const auto tail = Ld::invoke(src + v_Size - W);
-
-		if (stream) {
-			moveBody<backend, Internal::Stream<backend, uint8_t>>(dst, src, v_Size);
-			Internal::Fence<backend>::invoke();
-		}
-		else {
-			moveBody<backend, Internal::Store<backend, uint8_t>>(dst, src, v_Size);
-		}
-
-		Stu::invoke(dst, head);
-		Stu::invoke(dst + v_Size - W, tail);
+		moveLarge<backend>(dst, src, v_Size);
 	}
 
 	bool memEqual(const void* STL_RESTRICT p_Left, const void* STL_RESTRICT p_Right, size_t v_Size) {

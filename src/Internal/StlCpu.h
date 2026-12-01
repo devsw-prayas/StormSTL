@@ -27,4 +27,10 @@ namespace Stl::Internal {
 		}
 		return v_Value;
 	}
+
+	// Minimum distance before an overlapping memMove streams: the smallest L2, the same value stosThreshold() caches.
+	// Closer than that, each destination line was read as source recently enough to still be in L2.
+	inline size_t streamMinDistance() noexcept {
+		return stosThreshold();
+	}
 }
