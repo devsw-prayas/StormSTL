@@ -1,5 +1,6 @@
 #pragma once
 #include "StormSTL.h"
+#include <cstdint>
 
 namespace Stl::Iterable {
 	template<typename... T>
@@ -43,6 +44,9 @@ namespace Stl::Iterable {
 	template<typename D>
 	concept ContiguousLayout = IterAccess::IsContiguous<std::remove_cv_t<D>>;
 
+	template<typename D>
+	using ContiguousElemType = std::remove_pointer_t<decltype(IterAccess::data(std::declval<D&>()))>;
+
 	struct Iterate final {
 		template<template<typename> class As, typename DS>
 		static As<DS> on(DS& r_Ds) noexcept {
@@ -51,4 +55,64 @@ namespace Stl::Iterable {
 			return As<DS>(r_Ds);
 		}
 	};
+
+	enum class IterDir : uint8_t {
+		Forward, Reverse
+	};
+
+	struct IterEnd final {};
+
+	template<typename D, IterDir Dir = IterDir::Forward>
+	class ContiguousIter final {
+		static_assert(ContiguousLayout<D>, "ContiguousIter: D must befriend Iterable::IterAccess and use m_Data/m_Size (or a C array m_Data)");
+
+		using E = ContiguousElemType<D>;
+		E* m_Cur;
+		E* m_Stop;
+
+	public:
+		explicit ContiguousIter(D& r_Ds) noexcept {
+			E* l_data = IterAccess::data(r_Ds);
+			E* l_end = l_data + IterAccess::size(r_Ds);
+			if constexpr (Dir == IterDir::Forward) {
+				m_Cur = l_data;
+				m_Stop = l_end;
+			} else {
+				m_Cur = l_end;
+				m_Stop = l_data;
+			}
+		}
+
+		E& operator*() const noexcept {
+			if constexpr (Dir == IterDir::Forward) {
+				return *m_Cur;
+			} else {
+				return *(m_Cur - 1);
+			}
+		}
+
+		ContiguousIter& operator++() noexcept {
+			if constexpr (Dir == IterDir::Forward) {
+				++m_Cur;
+			} else {
+				--m_Cur;
+			}
+			return *this;
+		}
+
+		bool operator==(IterEnd) const noexcept {
+			return m_Cur == m_Stop;
+		}
+
+		ContiguousIter begin() const noexcept {
+			return *this;
+		}
+
+		IterEnd end() const noexcept {
+			return {};
+		}
+	};
+
+	template<typename D>
+	using ReverseContiguousIter = ContiguousIter<D, IterDir::Reverse>;
 }
