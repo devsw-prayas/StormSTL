@@ -1,5 +1,7 @@
 #pragma once
 #include "StormSTL.h"
+#include "StlDiagnostics.h"
+#include <concepts>
 #include <cstdint>
 
 namespace Stl::Iterable {
@@ -31,6 +33,11 @@ namespace Stl::Iterable {
 			return static_cast<Ptr>(r_Ds.m_Data);
 		}
 
+		template<typename D>
+		static constexpr bool HasVersion = requires(D& r_Ds) {
+			{&	r_Ds.m_Version} -> std::convertible_to<const uint32_t*>;
+		};
+
 		template<typename D> requires IsContiguous<D>
 		static size_t size(D& r_Ds) noexcept {
 			if constexpr (std::is_array_v<decltype(D::m_Data)>) {
@@ -38,6 +45,11 @@ namespace Stl::Iterable {
 			} else {
 				return static_cast<size_t>(r_Ds.m_Size);
 			}
+		}
+
+		template<typename D> requires HasVersion<D>
+		static const uint32_t* version(D& r_Ds) noexcept {
+			return &r_Ds.m_Version;
 		}
 	};
 
@@ -47,24 +59,80 @@ namespace Stl::Iterable {
 	template<typename D>
 	using ContiguousElemType = std::remove_pointer_t<decltype(IterAccess::data(std::declval<D&>()))>;
 
-	struct Iterate final {
-		template<template<typename> class As, typename DS>
-		static As<DS> on(DS& r_Ds) noexcept {
-			using Bare = std::remove_cv_t<DS>;
-			static_assert(IsTagType<As<Bare>, typename IterIntrospect<Bare>::Tags>, "Iterate::on: iterator not allowed for this container, or the container is not iterable");
-			return As<DS>(r_Ds);
-		}
-	};
-
 	enum class IterDir : uint8_t {
 		Forward, Reverse
 	};
 
 	struct IterEnd final {};
 
+	// Present in every build so on() returns the same type per config; the version check exists only in Debug.
+	template<typename It>
+	class IteratorGuard final {
+		It m_It;
+#if STL_BUILD_DEBUG
+		const uint32_t* m_VersionPtr = nullptr;
+		uint32_t m_Snapshot = 0;
+#endif
+
+		void checkVersion() const noexcept {
+#if STL_BUILD_DEBUG
+			STL_DEBUG_ASSERT(!m_VersionPtr || *m_VersionPtr == m_Snapshot);
+#endif
+		}
+
+	public:
+		template<typename DS>
+		IteratorGuard(It&& r_It, DS& r_Ds) noexcept : m_It(static_cast<It&&>(r_It)) {
+#if STL_BUILD_DEBUG
+			if constexpr (IterAccess::HasVersion<DS>) {
+				m_VersionPtr = IterAccess::version(r_Ds);
+				m_Snapshot = *m_VersionPtr;
+			}
+#else
+			STL_UNUSED(r_Ds);
+#endif
+		}
+
+		decltype(auto) operator*() const noexcept {
+			checkVersion();
+			return *m_It;
+		}
+
+		IteratorGuard& operator++() noexcept {
+			checkVersion();
+			++m_It;
+			return *this;
+		}
+
+		bool operator==(IterEnd v_End) const noexcept {
+			return m_It == v_End;
+		}
+
+		IteratorGuard begin() const noexcept {
+			return *this;
+		}
+
+		IterEnd end() const noexcept {
+			return {};
+		}
+	};
+
+	struct Iterate final {
+		template<template<typename> class As, typename DS>
+		static IteratorGuard<As<DS>> on(DS& r_Ds) noexcept {
+			using Bare = std::remove_cv_t<DS>;
+			STL_STATIC_ASSERT((IsTagType<As<Bare>, typename IterIntrospect<Bare>::Tags>), "Iterate::on: iterator not allowed for this container, or the container is not iterable");
+			return IteratorGuard<As<DS>>(As<DS>(r_Ds), r_Ds);
+		}
+
+		// DS& binds a const temporary, which would leave the iterator pointing into dead storage.
+		template<template<typename> class As, typename DS>
+		static void on(const DS&&) = delete;
+	};
+
 	template<typename D, IterDir Dir = IterDir::Forward>
 	class ContiguousIter final {
-		static_assert(ContiguousLayout<D>, "ContiguousIter: D must befriend Iterable::IterAccess and use m_Data/m_Size (or a C array m_Data)");
+		STL_STATIC_ASSERT(ContiguousLayout<D>, "ContiguousIter: D must befriend Iterable::IterAccess and use m_Data/m_Size (or a C array m_Data)");
 
 		using E = ContiguousElemType<D>;
 		E* m_Cur;
