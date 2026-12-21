@@ -79,6 +79,33 @@ namespace Stl::Iterable {
 			return static_cast<size_t>(r_Ds.m_Mask);
 		}
 
+		// Blocked: m_Table.data() lists the blocks in order, blockSize() slots each. The first element is m_Offset slots
+		// into the first block and m_Size elements follow without gaps.
+		template<typename D>
+		static constexpr bool IsBlocked = requires(D& r_Ds) {
+			{ **r_Ds.m_Table.data() };
+			{ r_Ds.m_Offset } -> std::convertible_to<size_t>;
+			{ r_Ds.m_Size } -> std::convertible_to<size_t>;
+			{ D::blockSize() } -> std::convertible_to<size_t>;
+		};
+
+		template<typename D> requires IsBlocked<D>
+		static auto blockTable(D& r_Ds) noexcept {
+			using Elem = std::remove_pointer_t<std::remove_cvref_t<decltype(*r_Ds.m_Table.data())>>;
+			using Block = std::conditional_t<std::is_const_v<D>, const Elem*, Elem*>;
+			return static_cast<const Block*>(r_Ds.m_Table.data());
+		}
+
+		template<typename D> requires IsBlocked<D>
+		static size_t blockOffset(D& r_Ds) noexcept {
+			return static_cast<size_t>(r_Ds.m_Offset);
+		}
+
+		template<typename D> requires IsBlocked<D>
+		static size_t blockCount(D& r_Ds) noexcept {
+			return static_cast<size_t>(r_Ds.m_Size);
+		}
+
 		template<typename D> requires HasVersion<D>
 		static const uint32_t* version(D& r_Ds) noexcept {
 			return &r_Ds.m_Version;
@@ -96,6 +123,12 @@ namespace Stl::Iterable {
 
 	template<typename D>
 	using RingElemType = std::remove_pointer_t<decltype(IterAccess::ringData(std::declval<D&>()))>;
+
+	template<typename D>
+	concept BlockLayout = IterAccess::IsBlocked<std::remove_cv_t<D>>;
+
+	template<typename D>
+	using BlockElemType = std::remove_reference_t<decltype(**IterAccess::blockTable(std::declval<D&>()))>;
 
 	enum class IterDir : uint8_t {
 		Forward, Reverse
@@ -275,4 +308,73 @@ namespace Stl::Iterable {
 
 	template<typename D>
 	using ReverseRingIter = RingIter<D, IterDir::Reverse>;
+
+	// Walks each block as a flat run and only looks at the table when crossing into the next one.
+	template<typename D, IterDir Dir = IterDir::Forward>
+	class BlockIter final {
+		STL_STATIC_ASSERT(BlockLayout<D>, "BlockIter: D must befriend Iterable::IterAccess and use m_Table/m_Offset/m_Size with a static blockSize()");
+
+		using E = BlockElemType<D>;
+		E* const* m_Block = nullptr;
+		E* m_Cur = nullptr;
+		E* m_Edge = nullptr;
+		size_t m_Left;
+
+	public:
+		explicit BlockIter(D& r_Ds) noexcept : m_Left(IterAccess::blockCount(r_Ds)) {
+			if (m_Left == 0) return;
+			constexpr size_t BLOCK = D::blockSize();
+			const size_t l_offset = IterAccess::blockOffset(r_Ds);
+			if constexpr (Dir == IterDir::Forward) {
+				m_Block = IterAccess::blockTable(r_Ds);
+				m_Cur = *m_Block + l_offset;
+				m_Edge = *m_Block + BLOCK;
+			} else {
+				const size_t l_last = l_offset + m_Left - 1;
+				m_Block = IterAccess::blockTable(r_Ds) + l_last / BLOCK;
+				m_Cur = *m_Block + l_last % BLOCK + 1;
+				m_Edge = *m_Block;
+			}
+		}
+
+		E& operator*() const noexcept {
+			if constexpr (Dir == IterDir::Forward) {
+				return *m_Cur;
+			} else {
+				return *(m_Cur - 1);
+			}
+		}
+
+		BlockIter& operator++() noexcept {
+			constexpr size_t BLOCK = D::blockSize();
+			--m_Left;
+			if constexpr (Dir == IterDir::Forward) {
+				if (++m_Cur == m_Edge && m_Left != 0) {
+					m_Cur = *++m_Block;
+					m_Edge = m_Cur + BLOCK;
+				}
+			} else {
+				if (--m_Cur == m_Edge && m_Left != 0) {
+					m_Edge = *--m_Block;
+					m_Cur = m_Edge + BLOCK;
+				}
+			}
+			return *this;
+		}
+
+		bool operator==(IterEnd) const noexcept {
+			return m_Left == 0;
+		}
+
+		BlockIter begin() const noexcept {
+			return *this;
+		}
+
+		IterEnd end() const noexcept {
+			return {};
+		}
+	};
+
+	template<typename D>
+	using ReverseBlockIter = BlockIter<D, IterDir::Reverse>;
 }
