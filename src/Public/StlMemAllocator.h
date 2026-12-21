@@ -27,7 +27,7 @@
 #include <utility>
 #include <new>
 
-namespace Storm::STL::Memory::Allocators {
+namespace Stl::Memory::Allocators {
 	struct AllocatorTrackingBase {
 	protected:
 		void track() noexcept {}

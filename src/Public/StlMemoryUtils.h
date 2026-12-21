@@ -21,7 +21,7 @@
 #pragma once
 #include "StormSTL.h"
 
-namespace Storm::STL::Memory {
+namespace Stl::Memory {
 	enum class MemoryState : uint8_t {
 		UNINITIALIZED, RESERVE, COMMIT, DECOMMIT, RELEASE, PROTECT
 	};

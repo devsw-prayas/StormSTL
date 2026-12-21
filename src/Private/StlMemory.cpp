@@ -26,7 +26,7 @@
 #include "StlSyscalls.h"
 #include "StlMemoryInternal.h"
 
-namespace Storm::STL::Memory {
+namespace Stl::Memory {
 	using namespace Internal;
 	
 	size_t NativeMemory::alignToPage(size_t v_Size) {

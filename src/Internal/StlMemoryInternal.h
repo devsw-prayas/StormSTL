@@ -22,7 +22,7 @@
 
 #include "StlMemoryUtils.h"
 
-namespace Storm::STL::Memory::Internal {
+namespace Stl::Memory::Internal {
 	struct NativePageInfo final {
 		size_t m_PageSize;
 		size_t m_AllocationGranularity;

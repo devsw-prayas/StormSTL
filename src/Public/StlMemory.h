@@ -23,7 +23,7 @@
 #include "StormSTL.h"
 #include "StlMemoryUtils.h"
 
-namespace Storm::STL::Memory {
+namespace Stl::Memory {
 	class STL_RUNTIME_API NativeMemory final {
 	public:
 		static size_t alignToPage(size_t v_Size);

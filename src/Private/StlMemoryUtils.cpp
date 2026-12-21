@@ -25,7 +25,7 @@
 #include "StlSyscalls.h"
 #include "StlMemoryInternal.h"
 
-namespace Storm::STL::Memory {
+namespace Stl::Memory {
 	void NativeMemHandle::init() noexcept {
 		m_BaseAddress = nullptr;
 		m_TotalSize = 0;
@@ -79,7 +79,7 @@ namespace Storm::STL::Memory {
 	}
 }
 
-namespace Storm::STL::Memory::Internal {
+namespace Stl::Memory::Internal {
 #if defined(_WIN32)
 	DWORD toWin32Protect(MemoryProtect v_Protect) {
 		switch (v_Protect) {
