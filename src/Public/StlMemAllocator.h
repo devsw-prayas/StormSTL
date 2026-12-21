@@ -193,4 +193,48 @@ namespace Stl::Memory::Allocators {
 
 		void deallocateImpl(T*, size_t) noexcept requires (!std::is_void_v<T>) {}
 	};
+
+	// True for an allocator that declares `static constexpr bool kFailureExpected = true` (bounded arenas, pools).
+	// Containers skip the Debug trap on a failed allocation from it.
+	template<typename A>
+	inline constexpr bool IsFailureExpected = [] {
+		if constexpr (requires { A::kFailureExpected; }) return static_cast<bool>(A::kFailureExpected);
+		else return false;
+	}();
+
+	// Containers store their allocator by value; this passes one by reference instead, so several can share it.
+	// Copyable, one pointer wide. The allocator must outlive every container using it.
+	template<typename A>
+	class AllocatorRef final {
+		A* m_Allocator;
+
+	public:
+		static constexpr bool kFailureExpected = IsFailureExpected<A>;
+
+		explicit AllocatorRef(A& r_Allocator) noexcept : m_Allocator(&r_Allocator) {}
+
+		// A temporary allocator would be gone before the container uses it.
+		explicit AllocatorRef(const A&&) = delete;
+
+		// Raw: bytes and alignment.
+		STL_NODISCARD_MSG("Cannot discard allocated block pointer")
+			auto allocate(size_t v_Bytes, size_t v_Alignment) requires requires(A& r_A) { r_A.allocate(v_Bytes, v_Alignment); } {
+			return m_Allocator->allocate(v_Bytes, v_Alignment);
+		}
+
+		// Raw: bytes. Typed: element count.
+		STL_NODISCARD_MSG("Cannot discard allocated block pointer")
+			auto allocate(size_t v_Size) requires requires(A& r_A) { r_A.allocate(v_Size); } {
+			return m_Allocator->allocate(v_Size);
+		}
+
+		template<typename P>
+		void deallocate(P* p_Ptr, size_t v_Size) requires requires(A& r_A) { r_A.deallocate(p_Ptr, v_Size); } {
+			m_Allocator->deallocate(p_Ptr, v_Size);
+		}
+
+		A& get() const noexcept {
+			return *m_Allocator;
+		}
+	};
 }
