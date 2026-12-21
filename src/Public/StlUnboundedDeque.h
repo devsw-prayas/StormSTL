@@ -83,6 +83,14 @@ namespace Stl {
 			return { l_capacity, l_isBack ? l_farAfter : l_capacity - l_farAfter - l_live, WindowAction::Grow };
 		}
 
+		// The common case of plan(..., 1, ...) without working out the rest: true only when the answer is None.
+		// v_Near is the gap at the end being pushed to.
+		static constexpr bool fitsInPlace(size_t v_Near, size_t v_Live, size_t v_Capacity, size_t v_Reserved) noexcept {
+			if (v_Near == 0) return false;
+			// Too full to shrink, or already at the smallest size. reserveCapacity has checked v_Reserved for overflow.
+			return v_Live >= v_Capacity / 4 || v_Capacity <= MIN_CAPACITY || v_Capacity <= v_Reserved + 2 * quarterUp(v_Reserved);
+		}
+
 	private:
 		static constexpr size_t quarterUp(size_t v_V) noexcept {
 			return v_V / 4 + (v_V % 4 != 0);
@@ -358,9 +366,9 @@ namespace Stl {
 
 		template<WindowEnd End, typename... Args>
 		bool push(Args&&... u_Args) {
-			const WindowPlan l_plan = planFor(1, End, true);
-			if (STL_LIKELY(l_plan.m_Action == WindowAction::None)) return pushInPlace<End>(std::forward<Args>(u_Args)...);
-			return pushMoving<End>(l_plan, std::forward<Args>(u_Args)...);
+			const size_t l_near = End == WindowEnd::Back ? m_Capacity - head() - m_Size : head();
+			if (STL_LIKELY(WindowOps::fitsInPlace(l_near, m_Size, m_Capacity, m_Reserved))) return pushInPlace<End>(std::forward<Args>(u_Args)...);
+			return pushPlanned<End>(std::forward<Args>(u_Args)...);
 		}
 
 		template<WindowEnd End, typename... Args>
@@ -376,22 +384,24 @@ namespace Stl {
 
 		// The arguments may refer to an element of this deque, so the new element is always built before the others move.
 		template<WindowEnd End, typename... Args>
-		STL_NOINLINE bool pushMoving(WindowPlan v_Plan, Args&&... u_Args) {
-			if (v_Plan.m_Action != WindowAction::Slide) {
-				if (T* l_buffer = acquire(v_Plan.m_Capacity)) {
-					T* l_data = l_buffer + v_Plan.m_Head;
+		STL_NOINLINE bool pushPlanned(Args&&... u_Args) {
+			WindowPlan l_plan = planFor(1, End, true);
+			if (l_plan.m_Action == WindowAction::None) return pushInPlace<End>(std::forward<Args>(u_Args)...);
+			if (l_plan.m_Action != WindowAction::Slide) {
+				if (T* l_buffer = acquire(l_plan.m_Capacity)) {
+					T* l_data = l_buffer + l_plan.m_Head;
 					::new (static_cast<void*>(End == WindowEnd::Back ? l_data + m_Size : l_data - 1)) T(std::forward<Args>(u_Args)...);
-					moveTo(l_buffer, v_Plan.m_Capacity, v_Plan.m_Head);
+					moveTo(l_buffer, l_plan.m_Capacity, l_plan.m_Head);
 					if constexpr (End == WindowEnd::Front) --m_Data;
 					return commit(1);
 				}
 				// No memory: use what is free in the current buffer, however far the elements have to move.
-				v_Plan = planFor(1, End, false);
-				if (v_Plan.m_Action == WindowAction::Grow) return failed();
-				if (v_Plan.m_Action == WindowAction::None) return pushInPlace<End>(std::forward<Args>(u_Args)...);
+				l_plan = planFor(1, End, false);
+				if (l_plan.m_Action == WindowAction::Grow) return failed();
+				if (l_plan.m_Action == WindowAction::None) return pushInPlace<End>(std::forward<Args>(u_Args)...);
 			}
 			T l_value(std::forward<Args>(u_Args)...);
-			slideTo(v_Plan.m_Head);
+			slideTo(l_plan.m_Head);
 			return pushInPlace<End>(std::move(l_value));
 		}
 
