@@ -47,6 +47,38 @@ namespace Stl::Iterable {
 			}
 		}
 
+		// Ring: m_Head and m_Tail count up without wrapping, the slot of either is counter & m_Mask.
+		// A ring must not also have an m_Size, it would pass for contiguous.
+		template<typename D>
+		static constexpr bool IsRing = requires(D& r_Ds) {
+			{ *r_Ds.m_Data };
+			{ r_Ds.m_Head } -> std::convertible_to<size_t>;
+			{ r_Ds.m_Tail } -> std::convertible_to<size_t>;
+			{ r_Ds.m_Mask } -> std::convertible_to<size_t>;
+		} && !IsContiguous<D>;
+
+		template<typename D> requires IsRing<D>
+		static auto ringData(D& r_Ds) noexcept {
+			using Elem = std::remove_pointer_t<decltype(D::m_Data)>;
+			using Ptr = std::conditional_t<std::is_const_v<D>, const Elem*, Elem*>;
+			return static_cast<Ptr>(r_Ds.m_Data);
+		}
+
+		template<typename D> requires IsRing<D>
+		static size_t ringHead(D& r_Ds) noexcept {
+			return static_cast<size_t>(r_Ds.m_Head);
+		}
+
+		template<typename D> requires IsRing<D>
+		static size_t ringTail(D& r_Ds) noexcept {
+			return static_cast<size_t>(r_Ds.m_Tail);
+		}
+
+		template<typename D> requires IsRing<D>
+		static size_t ringMask(D& r_Ds) noexcept {
+			return static_cast<size_t>(r_Ds.m_Mask);
+		}
+
 		template<typename D> requires HasVersion<D>
 		static const uint32_t* version(D& r_Ds) noexcept {
 			return &r_Ds.m_Version;
@@ -58,6 +90,12 @@ namespace Stl::Iterable {
 
 	template<typename D>
 	using ContiguousElemType = std::remove_pointer_t<decltype(IterAccess::data(std::declval<D&>()))>;
+
+	template<typename D>
+	concept RingLayout = IterAccess::IsRing<std::remove_cv_t<D>>;
+
+	template<typename D>
+	using RingElemType = std::remove_pointer_t<decltype(IterAccess::ringData(std::declval<D&>()))>;
 
 	enum class IterDir : uint8_t {
 		Forward, Reverse
@@ -183,4 +221,58 @@ namespace Stl::Iterable {
 
 	template<typename D>
 	using ReverseContiguousIter = ContiguousIter<D, IterDir::Reverse>;
+
+	template<typename D, IterDir Dir = IterDir::Forward>
+	class RingIter final {
+		STL_STATIC_ASSERT(RingLayout<D>, "RingIter: D must befriend Iterable::IterAccess and use m_Data/m_Head/m_Tail/m_Mask");
+
+		using E = RingElemType<D>;
+		E* m_Data;
+		size_t m_Mask;
+		size_t m_Cur;
+		size_t m_Stop;
+
+	public:
+		explicit RingIter(D& r_Ds) noexcept : m_Data(IterAccess::ringData(r_Ds)), m_Mask(IterAccess::ringMask(r_Ds)) {
+			if constexpr (Dir == IterDir::Forward) {
+				m_Cur = IterAccess::ringHead(r_Ds);
+				m_Stop = IterAccess::ringTail(r_Ds);
+			} else {
+				m_Cur = IterAccess::ringTail(r_Ds);
+				m_Stop = IterAccess::ringHead(r_Ds);
+			}
+		}
+
+		E& operator*() const noexcept {
+			if constexpr (Dir == IterDir::Forward) {
+				return m_Data[m_Cur & m_Mask];
+			} else {
+				return m_Data[(m_Cur - 1) & m_Mask];
+			}
+		}
+
+		RingIter& operator++() noexcept {
+			if constexpr (Dir == IterDir::Forward) {
+				++m_Cur;
+			} else {
+				--m_Cur;
+			}
+			return *this;
+		}
+
+		bool operator==(IterEnd) const noexcept {
+			return m_Cur == m_Stop;
+		}
+
+		RingIter begin() const noexcept {
+			return *this;
+		}
+
+		IterEnd end() const noexcept {
+			return {};
+		}
+	};
+
+	template<typename D>
+	using ReverseRingIter = RingIter<D, IterDir::Reverse>;
 }
