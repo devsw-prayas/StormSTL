@@ -106,6 +106,21 @@ namespace Stl::Iterable {
 			return static_cast<size_t>(r_Ds.m_Size);
 		}
 
+		// Wrapper: a container in front of another one, held as m_Deque by value or by pointer. Iterating it iterates that one.
+		template<typename D>
+		static constexpr bool IsWrapper = requires(D& r_Ds) { r_Ds.m_Deque; };
+
+		// A const wrapper gives a const container, through a pointer too.
+		template<typename D> requires IsWrapper<D>
+		static auto& wrapped(D& r_Ds) noexcept {
+			if constexpr (std::is_pointer_v<decltype(D::m_Deque)>) {
+				using Inner = std::remove_pointer_t<decltype(D::m_Deque)>;
+				return static_cast<std::conditional_t<std::is_const_v<D>, const Inner&, Inner&>>(*r_Ds.m_Deque);
+			} else {
+				return r_Ds.m_Deque;
+			}
+		}
+
 		template<typename D> requires HasVersion<D>
 		static const uint32_t* version(D& r_Ds) noexcept {
 			return &r_Ds.m_Version;
@@ -189,7 +204,12 @@ namespace Stl::Iterable {
 	};
 
 	struct Iterate final {
-		template<template<typename> class As, typename DS>
+		template<template<typename> class As, typename DS> requires IterAccess::IsWrapper<DS>
+		static auto on(DS& r_Ds) noexcept {
+			return on<As>(IterAccess::wrapped(r_Ds));
+		}
+
+		template<template<typename> class As, typename DS> requires (!IterAccess::IsWrapper<DS>)
 		static IteratorGuard<As<DS>> on(DS& r_Ds) noexcept {
 			using Bare = std::remove_cv_t<DS>;
 			STL_STATIC_ASSERT((IsTagType<As<Bare>, typename IterIntrospect<Bare>::Tags>), "Iterate::on: iterator not allowed for this container, or the container is not iterable");
