@@ -191,6 +191,13 @@
 
 #define STL_ALIGNAS(n) alignas(n)
 
+// MSVC accepts plain [[no_unique_address]] but ignores it.
+#if STL_COMPILER_MSVC
+#define STL_NO_UNIQUE_ADDRESS [[msvc::no_unique_address]]
+#else
+#define STL_NO_UNIQUE_ADDRESS [[no_unique_address]]
+#endif
+
 #if STL_COMPILER_CLANG || STL_COMPILER_GCC
 #define STL_ASSUME_ALIGNED(ptr, n) __builtin_assume_aligned((ptr), (n))
 #else
